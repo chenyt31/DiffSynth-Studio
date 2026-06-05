@@ -1,15 +1,11 @@
 import torch
 from typing import Optional
 from einops import rearrange
-from yunchang.kernels import AttnType
 from xfuser.core.distributed import (get_sequence_parallel_rank,
                                      get_sequence_parallel_world_size,
                                      get_sp_group)
 from xfuser.core.long_ctx_attention import xFuserLongContextAttention
-
-from ... import IS_NPU_AVAILABLE
 from ...core.device import parse_nccl_backend, parse_device_type
-from ...core.gradient import gradient_checkpoint_forward
 
 
 def initialize_usp(device_type):
@@ -34,16 +30,13 @@ def sinusoidal_embedding_1d(dim, position):
 def pad_freqs(original_tensor, target_len):
     seq_len, s1, s2 = original_tensor.shape
     pad_size = target_len - seq_len
-    original_tensor_device = original_tensor.device
-    if original_tensor.device == "npu":
-        original_tensor = original_tensor.cpu()
     padding_tensor = torch.ones(
         pad_size,
         s1,
         s2,
         dtype=original_tensor.dtype,
         device=original_tensor.device)
-    padded_tensor = torch.cat([original_tensor, padding_tensor], dim=0).to(device=original_tensor_device)
+    padded_tensor = torch.cat([original_tensor, padding_tensor], dim=0)
     return padded_tensor
     
 def rope_apply(x, freqs, num_heads):
@@ -57,7 +50,7 @@ def rope_apply(x, freqs, num_heads):
     sp_rank = get_sequence_parallel_rank()
     freqs = pad_freqs(freqs, s_per_rank * sp_size)
     freqs_rank = freqs[(sp_rank * s_per_rank):((sp_rank + 1) * s_per_rank), :, :]
-    freqs_rank = freqs_rank.to(torch.complex64) if freqs_rank.device.type == "npu" else freqs_rank
+    freqs_rank = freqs_rank.to(torch.complex64) if freqs_rank.device == "npu" else freqs_rank
     x_out = torch.view_as_real(x_out * freqs_rank).flatten(2)
     return x_out.to(x.dtype)
 
@@ -88,6 +81,11 @@ def usp_dit_forward(self,
         self.freqs[1][:h].view(1, h, 1, -1).expand(f, h, w, -1),
         self.freqs[2][:w].view(1, 1, w, -1).expand(f, h, w, -1)
     ], dim=-1).reshape(f * h * w, 1, -1).to(x.device)
+    
+    def create_custom_forward(module):
+        def custom_forward(*inputs):
+            return module(*inputs)
+        return custom_forward
 
     # Context Parallel
     chunks = torch.chunk(x, get_sequence_parallel_world_size(), dim=1)
@@ -96,13 +94,20 @@ def usp_dit_forward(self,
     x = chunks[get_sequence_parallel_rank()]
 
     for block in self.blocks:
-        if self.training:
-            x = gradient_checkpoint_forward(
-                block,
-                use_gradient_checkpointing,
-                use_gradient_checkpointing_offload,
-                x, context, t_mod, freqs
-            )
+        if self.training and use_gradient_checkpointing:
+            if use_gradient_checkpointing_offload:
+                with torch.autograd.graph.save_on_cpu():
+                    x = torch.utils.checkpoint.checkpoint(
+                        create_custom_forward(block),
+                        x, context, t_mod, freqs,
+                        use_reentrant=False,
+                    )
+            else:
+                x = torch.utils.checkpoint.checkpoint(
+                    create_custom_forward(block),
+                    x, context, t_mod, freqs,
+                    use_reentrant=False,
+                )
         else:
             x = block(x, context, t_mod, freqs)
 
@@ -117,39 +122,6 @@ def usp_dit_forward(self,
     return x
 
 
-def usp_vace_forward(
-    self, x, vace_context, context, t_mod, freqs,
-    use_gradient_checkpointing: bool = False,
-    use_gradient_checkpointing_offload: bool = False,
-):
-    # Compute full sequence length from the sharded x
-    full_seq_len = x.shape[1] * get_sequence_parallel_world_size()
-
-    # Embed vace_context via patch embedding
-    c = [self.vace_patch_embedding(u.unsqueeze(0)) for u in vace_context]
-    c = [u.flatten(2).transpose(1, 2) for u in c]
-    c = torch.cat([
-        torch.cat([u, u.new_zeros(1, full_seq_len - u.size(1), u.size(2))],
-                  dim=1) for u in c
-    ])
-
-    # Chunk VACE context along sequence dim BEFORE processing through blocks
-    c = torch.chunk(c, get_sequence_parallel_world_size(), dim=1)[get_sequence_parallel_rank()]
-
-    # Process through vace_blocks (self_attn already monkey-patched to usp_attn_forward)
-    for block in self.vace_blocks:
-        c = gradient_checkpoint_forward(
-            block,
-            use_gradient_checkpointing,
-            use_gradient_checkpointing_offload,
-            c, x, context, t_mod, freqs
-        )
-
-    # Hints are already sharded per-rank
-    hints = torch.unbind(c)[:-1]
-    return hints
-
-
 def usp_attn_forward(self, x, freqs):
     q = self.norm_q(self.q(x))
     k = self.norm_k(self.k(x))
@@ -161,12 +133,7 @@ def usp_attn_forward(self, x, freqs):
     k = rearrange(k, "b s (n d) -> b s n d", n=self.num_heads)
     v = rearrange(v, "b s (n d) -> b s n d", n=self.num_heads)
 
-    attn_type = AttnType.FA
-    ring_impl_type = "basic"
-    if IS_NPU_AVAILABLE:
-        attn_type = AttnType.NPU
-        ring_impl_type = "basic_npu"
-    x = xFuserLongContextAttention(attn_type=attn_type, ring_impl_type=ring_impl_type)(
+    x = xFuserLongContextAttention()(
         None,
         query=q,
         key=k,
@@ -177,30 +144,3 @@ def usp_attn_forward(self, x, freqs):
     del q, k, v
     getattr(torch, parse_device_type(x.device)).empty_cache()
     return self.o(x)
-
-
-def get_current_chunk(x, dim=1):
-    chunks = torch.chunk(x, get_sequence_parallel_world_size(), dim=dim)
-    ndims = len(chunks[0].shape)
-    pad_list = [0] * (2 * ndims)
-    pad_end_index = 2 * (ndims - 1 - dim) + 1
-    max_size = chunks[0].size(dim)
-    chunks = [
-        torch.nn.functional.pad(
-            chunk, 
-            tuple(pad_list[:pad_end_index] + [max_size - chunk.size(dim)] + pad_list[pad_end_index+1:]), 
-            value=0
-        ) 
-        for chunk in chunks
-    ]
-    x = chunks[get_sequence_parallel_rank()]
-    return x
-
-
-def gather_all_chunks(x, seq_len=None, dim=1):
-    x = get_sp_group().all_gather(x, dim=dim)
-    if seq_len is not None:
-        slices = [slice(None)] * x.ndim
-        slices[dim] = slice(0, seq_len)
-        x = x[tuple(slices)]
-    return x

@@ -56,7 +56,6 @@ class QwenImagePipeline(BasePipeline):
             QwenImageUnit_BlockwiseControlNet(),
         ]
         self.model_fn = model_fn_qwen_image
-        self.compilable_models = ["dit"]
     
     
     @staticmethod
@@ -100,7 +99,7 @@ class QwenImagePipeline(BasePipeline):
     def __call__(
         self,
         # Prompt
-        prompt: str = "",
+        prompt: str,
         negative_prompt: str = "",
         cfg_scale: float = 4.0,
         # Image
@@ -126,7 +125,7 @@ class QwenImagePipeline(BasePipeline):
         eligen_entity_masks: list[Image.Image] = None,
         eligen_enable_on_negative: bool = False,
         # Qwen-Image-Edit
-        edit_image: list[Image.Image] = None,
+        edit_image: Image.Image = None,
         edit_image_auto_resize: bool = True,
         edit_rope_interpolation: bool = False,
         # Qwen-Image-Edit-2511
@@ -683,16 +682,14 @@ class QwenImageUnit_Image2LoRADecode(PipelineUnit):
 class QwenImageUnit_ContextImageEmbedder(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("context_image", "height", "width", "tiled", "tile_size", "tile_stride", "layer_input_image"),
+            input_params=("context_image", "height", "width", "tiled", "tile_size", "tile_stride"),
             output_params=("context_latents",),
             onload_model_names=("vae",)
         )
 
-    def process(self, pipe: QwenImagePipeline, context_image, height, width, tiled, tile_size, tile_stride, layer_input_image=None):
+    def process(self, pipe: QwenImagePipeline, context_image, height, width, tiled, tile_size, tile_stride):
         if context_image is None:
             return {}
-        if layer_input_image is not None:
-            context_image = context_image.convert("RGBA")
         pipe.load_models_to_device(self.onload_model_names)
         context_image = pipe.preprocess_image(context_image.resize((width, height))).to(device=pipe.device, dtype=pipe.torch_dtype)
         context_latents = pipe.vae.encode(context_image, tiled=tiled, tile_size=tile_size, tile_stride=tile_stride)

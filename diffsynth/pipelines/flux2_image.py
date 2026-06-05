@@ -40,10 +40,8 @@ class Flux2ImagePipeline(BasePipeline):
             Flux2Unit_InputImageEmbedder(),
             Flux2Unit_EditImageEmbedder(),
             Flux2Unit_ImageIDs(),
-            Flux2Unit_Inpaint(),
         ]
         self.model_fn = model_fn_flux2
-        self.compilable_models = ["dit"]
     
     
     @staticmethod
@@ -76,7 +74,7 @@ class Flux2ImagePipeline(BasePipeline):
     def __call__(
         self,
         # Prompt
-        prompt: str = "",
+        prompt: str,
         negative_prompt: str = "",
         cfg_scale: float = 1.0,
         embedded_guidance: float = 4.0,
@@ -84,7 +82,7 @@ class Flux2ImagePipeline(BasePipeline):
         input_image: Image.Image = None,
         denoising_strength: float = 1.0,
         # Edit
-        edit_image: List[Image.Image] = None,
+        edit_image: Union[Image.Image, List[Image.Image]] = None,
         edit_image_auto_resize: bool = True,
         # Shape
         height: int = 1024,
@@ -92,22 +90,8 @@ class Flux2ImagePipeline(BasePipeline):
         # Randomness
         seed: int = None,
         rand_device: str = "cpu",
-        initial_noise: torch.Tensor = None,
         # Steps
         num_inference_steps: int = 30,
-        # KV Cache
-        kv_cache = None,
-        negative_kv_cache = None,
-        # LoRA
-        lora = None,
-        negative_lora = None,
-        # Text Embedding
-        extra_text_embedding = None,
-        negative_extra_text_embedding = None,
-        # Inpaint
-        inpaint_mask: Image.Image = None,
-        inpaint_blur_size: int = None,
-        inpaint_blur_sigma: float = None,
         # Progress bar
         progress_bar_cmd = tqdm,
     ):
@@ -116,24 +100,17 @@ class Flux2ImagePipeline(BasePipeline):
         # Parameters
         inputs_posi = {
             "prompt": prompt,
-            "kv_cache": kv_cache,
-            "extra_text_embedding": extra_text_embedding,
         }
         inputs_nega = {
             "negative_prompt": negative_prompt,
-            "kv_cache": negative_kv_cache,
-            "extra_text_embedding": negative_extra_text_embedding,
         }
         inputs_shared = {
             "cfg_scale": cfg_scale, "embedded_guidance": embedded_guidance,
             "input_image": input_image, "denoising_strength": denoising_strength,
             "edit_image": edit_image, "edit_image_auto_resize": edit_image_auto_resize,
             "height": height, "width": width,
-            "seed": seed, "rand_device": rand_device, "initial_noise": initial_noise,
+            "seed": seed, "rand_device": rand_device,
             "num_inference_steps": num_inference_steps,
-            "positive_only_lora": lora,
-            "negative_only_lora": negative_lora,
-            "inpaint_mask": inpaint_mask, "inpaint_blur_size": inpaint_blur_size, "inpaint_blur_sigma": inpaint_blur_sigma,
         }
         for unit in self.units:
             inputs_shared, inputs_posi, inputs_nega = self.unit_runner(unit, self, inputs_shared, inputs_posi, inputs_nega)
@@ -371,12 +348,13 @@ class Flux2Unit_Qwen3PromptEmbedder(PipelineUnit):
         attention_mask = torch.cat(all_attention_masks, dim=0).to(device)
 
         # Forward pass through the model
-        output = text_encoder(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            output_hidden_states=True,
-            use_cache=False,
-        )
+        with torch.inference_mode():
+            output = text_encoder(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                output_hidden_states=True,
+                use_cache=False,
+            )
 
         # Only use outputs from intermediate layers and stack them
         out = torch.stack([output.hidden_states[k] for k in self.hidden_states_layers], dim=1)
@@ -452,15 +430,12 @@ class Flux2Unit_Qwen3PromptEmbedder(PipelineUnit):
 class Flux2Unit_NoiseInitializer(PipelineUnit):
     def __init__(self):
         super().__init__(
-            input_params=("height", "width", "seed", "rand_device", "initial_noise"),
+            input_params=("height", "width", "seed", "rand_device"),
             output_params=("noise",),
         )
 
-    def process(self, pipe: Flux2ImagePipeline, height, width, seed, rand_device, initial_noise):
-        if initial_noise is not None:
-            noise = initial_noise.clone()
-        else:
-            noise = pipe.generate_noise((1, 128, height//16, width//16), seed=seed, rand_device=rand_device, rand_torch_dtype=pipe.torch_dtype)
+    def process(self, pipe: Flux2ImagePipeline, height, width, seed, rand_device):
+        noise = pipe.generate_noise((1, 128, height//16, width//16), seed=seed, rand_device=rand_device, rand_torch_dtype=pipe.torch_dtype)
         noise = noise.reshape(1, 128, height//16 * width//16).permute(0, 2, 1)
         return {"noise": noise}
 
@@ -582,26 +557,6 @@ class Flux2Unit_ImageIDs(PipelineUnit):
         return {"image_ids": image_ids}
 
 
-class Flux2Unit_Inpaint(PipelineUnit):
-    def __init__(self):
-        super().__init__(
-            input_params=("inpaint_mask", "height", "width", "inpaint_blur_size", "inpaint_blur_sigma"),
-            output_params=("inpaint_mask",),
-        )
-
-    def process(self, pipe: Flux2ImagePipeline, inpaint_mask, height, width, inpaint_blur_size, inpaint_blur_sigma):
-        if inpaint_mask is None:
-            return {}
-        inpaint_mask = pipe.preprocess_image(inpaint_mask.convert("RGB").resize((width // 16, height // 16)), min_value=0, max_value=1)
-        inpaint_mask = inpaint_mask.mean(dim=1, keepdim=True)
-        if inpaint_blur_size is not None and inpaint_blur_sigma is not None:
-            from torchvision.transforms import GaussianBlur
-            blur = GaussianBlur(kernel_size=inpaint_blur_size * 2 + 1, sigma=inpaint_blur_sigma)
-            inpaint_mask = blur(inpaint_mask)
-        inpaint_mask = rearrange(inpaint_mask, "B C H W -> B (H W) C")
-        return {"inpaint_mask": inpaint_mask}
-
-
 def model_fn_flux2(
     dit: Flux2DiT,
     latents=None,
@@ -612,8 +567,6 @@ def model_fn_flux2(
     image_ids=None,
     edit_latents=None,
     edit_image_ids=None,
-    kv_cache=None,
-    extra_text_embedding=None,
     use_gradient_checkpointing=False,
     use_gradient_checkpointing_offload=False,
     **kwargs,
@@ -624,11 +577,6 @@ def model_fn_flux2(
         latents = torch.concat([latents, edit_latents], dim=1)
         image_ids = torch.concat([image_ids, edit_image_ids], dim=1)
     embedded_guidance = torch.tensor([embedded_guidance], device=latents.device)
-    if extra_text_embedding is not None:
-        extra_text_ids = torch.zeros((1, extra_text_embedding.shape[1], 4), dtype=text_ids.dtype, device=text_ids.device)
-        extra_text_ids[:, :, -1] = torch.arange(prompt_embeds.shape[1], prompt_embeds.shape[1] + extra_text_embedding.shape[1])
-        prompt_embeds = torch.concat([prompt_embeds, extra_text_embedding], dim=1)
-        text_ids = torch.concat([text_ids, extra_text_ids], dim=1)
     model_output = dit(
         hidden_states=latents,
         timestep=timestep / 1000,
@@ -636,7 +584,6 @@ def model_fn_flux2(
         encoder_hidden_states=prompt_embeds,
         txt_ids=text_ids,
         img_ids=image_ids,
-        kv_cache=kv_cache,
         use_gradient_checkpointing=use_gradient_checkpointing,
         use_gradient_checkpointing_offload=use_gradient_checkpointing_offload,
     )

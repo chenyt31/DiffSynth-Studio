@@ -17,7 +17,6 @@ Training scripts typically include the following parameters:
     * `--model_id_with_origin_paths`: Model IDs with original paths, for example `"Qwen/Qwen-Image:transformer/diffusion_pytorch_model*.safetensors"`. Separated by commas.
     * `--extra_inputs`: Extra input parameters required by the model Pipeline, for example, training image editing model Qwen-Image-Edit requires extra parameter `edit_image`, separated by `,`.
     * `--fp8_models`: Models loaded in FP8 format, consistent with the format of `--model_paths` or `--model_id_with_origin_paths`. Currently only supports models whose parameters are not updated by gradients (no gradient backpropagation, or gradients only update their LoRA).
-    * `--resume_from_checkpoint`: Load model weights from a checkpoint file and resume training. Currently only supports single model loading without LoRA.
 * Training base configuration
     * `--learning_rate`: Learning rate.
     * `--num_epochs`: Number of epochs.
@@ -40,10 +39,6 @@ Training scripts typically include the following parameters:
     * `--use_gradient_checkpointing`: Whether to enable gradient checkpointing.
     * `--use_gradient_checkpointing_offload`: Whether to offload gradient checkpointing to memory.
     * `--gradient_accumulation_steps`: Number of gradient accumulation steps.
-* CPU Offload training configuration
-    * `--cpu_offload`: Enable CPU offload training. Weights are kept on CPU and loaded to GPU one layer at a time.
-    * `--optimize_on_cpu`: When `--cpu_offload` is enabled, run optimizer on CPU. All params are offloaded to CPU. Default is False (trainable params stay on GPU, optimizer on GPU).
-    * `--param_size_threshold`: (Experimental) When `--cpu_offload` is enabled, modules with total params above this threshold (in MB) are recursively split into children. None means offload every leaf module directly. Default: None.
 * Image dimension configuration (applicable to image generation models and video generation models)
     * `--height`: Height of images or videos. Leave `height` and `width` blank to enable dynamic resolution.
     * `--width`: Width of images or videos. Leave `height` and `width` blank to enable dynamic resolution.
@@ -70,21 +65,35 @@ image_1.jpg,"a dog"
 image_2.jpg,"a cat"
 ```
 
-We have built sample datasets for your testing. To understand how the universal dataset architecture is implemented, please refer to [`diffsynth.core.data`](../API_Reference/core/data.md).
+We have built sample datasets for your testing. To understand how the universal dataset architecture is implemented, please refer to [`diffsynth.core.data`](/docs/en/API_Reference/core/data.md).
 
 <details>
 
-<summary>Sample Dataset</summary>
+<summary>Sample Image Dataset</summary>
 
 > ```shell
-> modelscope download --dataset DiffSynth-Studio/diffsynth_example_dataset --local_dir ./data/diffsynth_example_dataset
+> modelscope download --dataset DiffSynth-Studio/example_image_dataset --local_dir ./data/example_image_dataset
 > ```
+> 
+> Applicable to training of image generation models such as Qwen-Image and FLUX.
+
+</details>
+
+<details>
+
+<summary>Sample Video Dataset</summary>
+
+> ```shell
+> modelscope download --dataset DiffSynth-Studio/example_video_dataset --local_dir ./data/example_video_dataset
+> ```
+> 
+> Applicable to training of video generation models such as Wan.
 
 </details>
 
 ## Loading Models
 
-Similar to [model loading during inference](../Pipeline_Usage/Model_Inference.md#loading-models), we support multiple ways to configure model paths, and the two methods can be mixed.
+Similar to [model loading during inference](/docs/en/Pipeline_Usage/Model_Inference.md#loading-models), we support multiple ways to configure model paths, and the two methods can be mixed.
 
 <details>
 
@@ -106,14 +115,15 @@ Similar to [model loading during inference](../Pipeline_Usage/Model_Inference.md
 > --model_id_with_origin_paths "Qwen/Qwen-Image:transformer/diffusion_pytorch_model*.safetensors,Qwen/Qwen-Image:text_encoder/model*.safetensors,Qwen/Qwen-Image:vae/diffusion_pytorch_model.safetensors"
 > ```
 > 
-> Model files are downloaded to the `./models` path by default, which can be modified through [environment variable DIFFSYNTH_MODEL_BASE_PATH](../Pipeline_Usage/Environment_Variables.md#diffsynth_model_base_path).
+> Model files are downloaded to the `./models` path by default, which can be modified through [environment variable DIFFSYNTH_MODEL_BASE_PATH](/docs/en/Pipeline_Usage/Environment_Variables.md#diffsynth_model_base_path).
 > 
-> By default, even after models have been downloaded, the program will still query remotely for missing files. To completely disable remote requests, set [environment variable DIFFSYNTH_SKIP_DOWNLOAD](../Pipeline_Usage/Environment_Variables.md#diffsynth_skip_download) to `True`.
+> By default, even after models have been downloaded, the program will still query remotely for missing files. To completely disable remote requests, set [environment variable DIFFSYNTH_SKIP_DOWNLOAD](/docs/en/Pipeline_Usage/Environment_Variables.md#diffsynth_skip_download) to `True`.
 
 </details>
 
 <details>
 
+<details>
 
 <summary>Load models from local file paths</summary>
 
@@ -227,25 +237,11 @@ accelerate launch --config_file examples/qwen_image/model_training/full/accelera
 
 ## Training Considerations
 
-* In addition to the `csv` format, dataset metadata also supports `json` and `jsonl` formats. For how to choose the best metadata format, please refer to [../API_Reference/core/data.md#metadata](../API_Reference/core/data.md#metadata)
+* In addition to the `csv` format, dataset metadata also supports `json` and `jsonl` formats. For how to choose the best metadata format, please refer to [/docs/en/API_Reference/core/data.md#metadata](/docs/en/API_Reference/core/data.md#metadata)
 * Training effectiveness is usually strongly correlated with training steps and weakly correlated with epoch count. Therefore, we recommend using the `--save_steps` parameter to save model files at training step intervals.
 * When data volume * `dataset_repeat` exceeds $10^9$, we observed that the dataset speed becomes significantly slower, which seems to be a `PyTorch` bug. We are not sure if newer versions of `PyTorch` have fixed this issue.
 * For learning rate `--learning_rate`, it is recommended to set to `1e-4` in LoRA training and `1e-5` in full training.
-* The training framework does not support batch size > 1. The reasons are complex. See [Q&A: Why doesn't the training framework support batch size > 1?](../QA.md#why-doesnt-the-training-framework-support-batch-size--1)
+* The training framework does not support batch size > 1. The reasons are complex. See [Q&A: Why doesn't the training framework support batch size > 1?](/docs/en/QA.md#why-doesnt-the-training-framework-support-batch-size--1)
 * Some models contain redundant parameters. For example, the text encoding part of the last layer of Qwen-Image's DiT part. When training these models, `--find_unused_parameters` needs to be set to avoid errors in multi-GPU training. For compatibility with community models, we do not intend to remove these redundant parameters.
 * The loss function value of Diffusion models has little relationship with actual effects. Therefore, we do not record loss function values during training. We recommend setting `--num_epochs` to a sufficiently large value, testing while training, and manually closing the training program after the effect converges.
-* `--use_gradient_checkpointing` is usually enabled unless GPU VRAM is sufficient; `--use_gradient_checkpointing_offload` is enabled as needed. See [`diffsynth.core.gradient`](../API_Reference/core/gradient.md) for details.
-* To load a previously trained model checkpoint and resume training, use `--lora_checkpoint` to load a LoRA checkpoint, or use `--resume_from_checkpoint` to load a base model checkpoint. Currently only supports single model loading.
-
-## Low VRAM Training
-
-The framework supports multiple methods to reduce VRAM usage during training:
-
-|Name|How to Enable|Technical Principle|Effect|When to Enable|Reference|
-|-|-|-|-|-|-|
-|Gradient Checkpointing|Enable via `--use_gradient_checkpointing`|Does not retain gradient-related parameters during forward pass; recomputes them during backward pass|Significantly reduces VRAM usage, increases computation time|Recommended in most cases|[Docs](../API_Reference/core/gradient.md)|
-|Gradient Checkpointing Offload|Enable via `--use_gradient_checkpointing_offload`|On top of Gradient Checkpointing, moves checkpointed parameters from VRAM to RAM|Further reduces VRAM usage and increases computation time, also increases RAM usage|Only recommended for video generation model training|[Docs](../API_Reference/core/gradient.md)|
-|DeepSpeed|Configure interactively via `accelerate config`|DeepSpeed supports sharding gradients, optimizer states, etc. across multiple GPUs|Reduces VRAM usage, increases communication cost between GPUs and machines, increases computation time|Only recommended for multi-GPU and multi-node cluster training|[Docs](../Training/DeepSpeed.md)|
-|FP8 Training|Set which model components to switch to FP8 mode via `--fp8_models`|Stores model parameters in FP8 precision in VRAM, temporarily converts to higher precision during inference; only supports models that don't require gradient updates|Reduces VRAM usage, slightly increases computation time, introduces minor training error|Only recommended for non-training modules like `text_encoder` and `vae`; can also be enabled for `dit` during LoRA training|[Docs](../Training/FP8_Precision.md)|
-|Two-Stage Split Training|Complex setup, please refer to the [docs](../Training/Split_Training.md). Note that Wan series models have different activation methods, please refer to the corresponding code examples.|Splits training into two stages: first stage performs gradient-free computation and saves intermediate results to disk; second stage computes gradients and updates model parameters.|Reduces VRAM usage, increases computation speed, uses additional disk space|Some models' two-stage training has not been verified, use with caution|[Docs](../Training/Split_Training.md)|
-|CPU Offload|Enable via `--enable_model_cpu_offload`|Keeps model in RAM during training, moves layers to VRAM one by one for forward and backward passes|Reduces VRAM usage, increases computation time, increases RAM usage|Only recommended for single GPU with extremely limited VRAM|[Docs](../Training/Offload_Training.md)|
+* `--use_gradient_checkpointing` is usually enabled unless GPU VRAM is sufficient; `--use_gradient_checkpointing_offload` is enabled as needed. See [`diffsynth.core.gradient`](/docs/en/API_Reference/core/gradient.md) for details.
