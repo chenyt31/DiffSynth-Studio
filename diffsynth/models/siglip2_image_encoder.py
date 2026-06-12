@@ -1,4 +1,8 @@
-from transformers.models.siglip.modeling_siglip import SiglipVisionTransformer, SiglipVisionConfig
+try:
+    from transformers.models.siglip.modeling_siglip import SiglipVisionTransformer, SiglipVisionConfig
+except ImportError:
+    from transformers.models.siglip.modeling_siglip import SiglipVisionModel as SiglipVisionTransformer
+    from transformers.models.siglip.modeling_siglip import SiglipVisionConfig
 from transformers import SiglipImageProcessor, Siglip2VisionModel, Siglip2VisionConfig, Siglip2ImageProcessorFast
 import torch
 
