@@ -26,7 +26,8 @@ class WanTrainingModule(DiffusionTrainingModule):
     ):
         super().__init__()
         # Warning
-        if not use_gradient_checkpointing:
+        force_gradient_checkpointing = os.environ.get("DIFFSYNTH_FORCE_GRADIENT_CHECKPOINTING", "1") != "0"
+        if force_gradient_checkpointing and not use_gradient_checkpointing:
             warnings.warn("Gradient checkpointing is detected as disabled. To prevent out-of-memory errors, the training framework will forcibly enable gradient checkpointing.")
             use_gradient_checkpointing = True
         
