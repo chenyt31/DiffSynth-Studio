@@ -605,11 +605,11 @@ minimax_h3_series = [
         "state_dict_converter": "diffsynth.utils.state_dict_converters.minimax_h3_text_encoder.MiniMaxH3TextEncoderStateDictConverter",
     },
     {
-        "model_hash": "14c8a9ac1e38161b6989158689d8b28b",
+        "model_hash": "297933c3a2b0fc4d4dfee30e34c566b8",
         "model_name": "minimax_h3_text_encoder",
         "model_class": "diffsynth.models.minimax_h3_text_encoder.MiniMaxH3TextEncoder",
         "state_dict_converter": "diffsynth.utils.state_dict_converters.minimax_h3_text_encoder.MiniMaxH3TextEncoderStateDictConverter",
-        "quant_config": {"method": "bitsandbytes_nf4", "load_prequantized": True},
+        "quant_config": {"method": "bitsandbytes_nf4", "load_prequantized": True, "exclude_modules": ["qkv", "proj", "linear_fc1", "linear_fc2"]},
     },
     {
         "model_hash": "db0197b6919425a5c7102c54e73affc1",
