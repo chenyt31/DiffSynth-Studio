@@ -10,7 +10,7 @@ accelerate launch examples/minimax_h3/model_training/train.py \
   --width 832 \
   --num_frames 124 \
   --dataset_repeat 1 \
-  --model_id_with_origin_paths "MiniMax/MiniMax-H3:Ref2VA/text_encoder/model*.safetensors,MiniMax/MiniMax-H3:FL2VA/video_vae/source/model.safetensors,MiniMax/MiniMax-H3:Ref2VA/audio_vae/model.safetensors" \
+  --model_id_with_origin_paths "MiniMax/MiniMax-H3:Ref2VA/text_encoder/model*.safetensors,MiniMax/MiniMax-H3:Ref2VA/video_vae/source/model.safetensors,MiniMax/MiniMax-H3:Ref2VA/audio_vae/model.safetensors" \
   --processor_path "MiniMax/MiniMax-H3:Ref2VA/processor/" \
   --learning_rate 1e-4 \
   --num_epochs 1 \
