@@ -641,6 +641,7 @@ minimax_h3_series = [
         "model_name": "minimax_h3_audio_vae",
         "model_class": "diffsynth.models.minimax_h3_audio_vae.MiniMaxH3AudioVAE",
         "quant_config": {"method": "bitsandbytes_nf4", "load_prequantized": True},
+        "state_dict_converter": "diffsynth.utils.state_dict_converters.minimax_h3_audio_vae.MiniMaxH3AudioVAEStateDictConverter"
     },
 ]
 
