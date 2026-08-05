@@ -271,6 +271,22 @@ class AutoWrappedNonRecurseModule(AutoWrappedModule):
             return getattr(self.module, name)
 
 
+class LoRAHotLoadMixin:
+    def init_lora_hotload(self):
+        self.lora_A_weights = []
+        self.lora_B_weights = []
+        self.lora_merger = None
+
+    def lora_forward(self, x, out):
+        if self.lora_merger is None:
+            for lora_A, lora_B in zip(self.lora_A_weights, self.lora_B_weights):
+                out = out + x @ lora_A.T @ lora_B.T
+        else:
+            lora_output = [x @ lora_A.T @ lora_B.T for lora_A, lora_B in zip(self.lora_A_weights, self.lora_B_weights)]
+            out = self.lora_merger(out, torch.stack(lora_output))
+        return out
+
+
 class AutoWrappedLinear(torch.nn.Linear, AutoTorchModule):
     def __init__(
         self,
@@ -591,15 +607,15 @@ def fill_vram_config(model, vram_config):
     return vram_config_
 
 
-def enable_vram_management(model: torch.nn.Module, module_map: dict, vram_config: dict, vram_limit=None, disk_map=None, **kwargs):
+def enable_vram_management(model: torch.nn.Module, module_map: dict, vram_config: dict, vram_limit=None, disk_map=None, quantize=None, metadata=None, **kwargs):
     for source_module, target_module in module_map.items():
         # If no fine-grained VRAM configuration is provided, the entire model will be managed uniformly.
         if isinstance(model, source_module):
             vram_config = fill_vram_config(model, vram_config)
-            model = target_module(model, **vram_config, vram_limit=vram_limit, disk_map=disk_map, **kwargs)
+            model = target_module(model, **vram_config, vram_limit=vram_limit, disk_map=disk_map, quantize=quantize, metadata=metadata, **kwargs)
             break
     else:
-        enable_vram_management_recursively(model, module_map, vram_config, vram_limit=vram_limit, disk_map=disk_map, **kwargs)
+        enable_vram_management_recursively(model, module_map, vram_config, vram_limit=vram_limit, disk_map=disk_map, quantize=quantize, metadata=metadata, **kwargs)
     # `vram_management_enabled` is a flag that allows the pipeline to determine whether VRAM management is enabled.
     model.vram_management_enabled = True
     return model
